@@ -1,0 +1,557 @@
+// #define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+#include "gl_utils.h"
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <string.h>
+#include <time.h>
+#define GL_LOG_FILE "gl.log"
+#include <iostream>
+#include <vector>
+#include <algorithm>
+#include "TileMap.h"
+#include "DiamondView.h"
+#include "MovingGameObject.h"
+#include "ltMath.h"
+#include <fstream>
+#include "DesafioFinal.h"
+
+using namespace std;
+
+enum Objects
+{
+	CHARACTER = 0,
+	GAMEOVER = 5
+};
+
+struct TileMapWithVAO
+{
+	TileMap *tileMap;
+	GLuint vao;
+};
+
+int g_gl_width = 980;
+int g_gl_height = 780;
+float xi = -1.0f;
+float xf = 1.0f;
+float yi = -1.0f;
+float yf = 1.0f;
+float w = xf - xi;
+float h = yf - yi;
+int tileSetCols = 9, tileSetRows = 9;
+float mapTileWidth, mapTileHeight, tw2, th2;
+int cx = 6, cy = 6;
+bool gotHamburger = false;
+TilemapView *tview = new DiamondView();
+GLFWwindow *g_window = NULL;
+GameObject *gameOverObject = nullptr;
+const int TILE_WATER = 39;
+const int TILE_ICE = 41;
+
+void loadTexture(unsigned int &texture, const string filename, GLint param = GL_LINEAR)
+{
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+
+	GLint mipmap = param == GL_LINEAR
+					   ? GL_LINEAR_MIPMAP_LINEAR
+					   : GL_NEAREST_MIPMAP_LINEAR;
+
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, param);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipmap);
+
+	GLfloat max_aniso = 0.0f;
+	glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_aniso);
+	// set the maximum!
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, max_aniso);
+
+	int width, height, nrChannels;
+
+	unsigned char *data = stbi_load(filename.c_str(), &width, &height, &nrChannels, STBI_rgb_alpha);
+	if (data)
+	{
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+		glGenerateMipmap(GL_TEXTURE_2D);
+	}
+	else
+	{
+		std::cout << "Failed to load texture" << std::endl;
+	}
+	stbi_image_free(data);
+}
+
+TileMap *readMap(const string filename, int tileSetCols, int tileSetRows)
+{
+	ifstream arq(filename.c_str());
+	int fileW, fileH;
+	arq >> fileW >> fileH;
+	TileMap *tmap = new TileMap(fileW, fileH, 0, tileSetCols, tileSetRows);
+
+	mapTileWidth = w / (float)tmap->getWidth();
+	mapTileHeight = mapTileWidth / 2.0f;
+
+	for (int r = fileH - 1; r >= 0; r--)
+	{
+		for (int c = 0; c < fileW; c++)
+		{
+			int tileId;
+			arq >> tileId;
+			cout << tileId << " ";
+			tmap->setTile(
+				c,
+				fileH - r - 1,
+				tileId,
+				false,
+				tileId == TILE_ICE,	 // Se é gelo, é quebrável
+				tileId == TILE_WATER // Se é água, mata
+			);
+		}
+	}
+	arq.close();
+	return tmap;
+}
+
+int getDirectionFromKeys(bool up, bool left, bool down, bool right)
+{
+	if (up)
+	{
+		if (left)
+			return DIRECTION_NORTHWEST;
+		if (right)
+			return DIRECTION_NORTHEAST;
+
+		return DIRECTION_NORTH;
+	}
+
+	if (down)
+	{
+		if (left)
+			return DIRECTION_SOUTHWEST;
+		if (right)
+			return DIRECTION_SOUTHEAST;
+
+		return DIRECTION_SOUTH;
+	}
+
+	if (left)
+		return DIRECTION_WEST;
+	if (right)
+		return DIRECTION_EAST;
+
+	return 0;
+}
+
+void SRD2SRU(double &mx, double &my, float &x, float &y)
+{
+	x = xi + (mx / g_gl_width) * w;
+	y = yi + (1 - (my / g_gl_height)) * h;
+}
+
+GLuint createShaderProgramme()
+{
+	char vertex_shader[1024 * 256];
+	char fragment_shader[1024 * 256];
+	parse_file_into_str("vertex_shader.glsl", vertex_shader, 1024 * 256);
+	parse_file_into_str("fragment_shader.glsl", fragment_shader, 1024 * 256);
+
+	GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+	const GLchar *p = (const GLchar *)vertex_shader;
+	glShaderSource(vs, 1, &p, NULL);
+	glCompileShader(vs);
+
+	// check for compile errors
+	int params = -1;
+	glGetShaderiv(vs, GL_COMPILE_STATUS, &params);
+	if (GL_TRUE != params)
+	{
+		fprintf(stderr, "ERROR: GL shader index %i did not compile\n", vs);
+		print_shader_info_log(vs);
+		return 1; // or exit or something
+	}
+
+	GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+	p = (const GLchar *)fragment_shader;
+	glShaderSource(fs, 1, &p, NULL);
+	glCompileShader(fs);
+
+	// check for compile errors
+	glGetShaderiv(fs, GL_COMPILE_STATUS, &params);
+	if (GL_TRUE != params)
+	{
+		fprintf(stderr, "ERROR: GL shader index %i did not compile\n", fs);
+		print_shader_info_log(fs);
+		return 1; // or exit or something
+	}
+
+	GLuint shader_programme = glCreateProgram();
+	glAttachShader(shader_programme, fs);
+	glAttachShader(shader_programme, vs);
+	glLinkProgram(shader_programme);
+
+	glGetProgramiv(shader_programme, GL_LINK_STATUS, &params);
+	if (GL_TRUE != params)
+	{
+		fprintf(stderr, "ERROR: could not link shader programme GL index %i\n",
+				shader_programme);
+		return false;
+	}
+
+	return shader_programme;
+}
+
+TileMapWithVAO loadTileMap(const string mapFile, const string tileSetFile, int tileSetCols, int tileSetRows)
+{
+	float tileW2, tileH2;
+
+	TileMapWithVAO result;
+	result.tileMap = readMap(mapFile.c_str(), tileSetCols, tileSetRows);
+
+	tw2 = mapTileHeight;
+	th2 = mapTileHeight / 2.0f;
+	tileW2 = result.tileMap->getTileW() / 2.0f;
+	tileH2 = result.tileMap->getTileH() / 2.0f;
+
+	GLuint textureId;
+	loadTexture(textureId, tileSetFile);
+
+	result.tileMap->setTid(textureId);
+
+	float vertices[] = {
+		// positions                           // texture coords
+		xi, yi + th2, 0.0f, tileH2, // left
+		xi + tw2, yi, tileW2, 0.0f, // bottom
+		xi + mapTileWidth, yi + th2, result.tileMap->getTileW(), tileH2, // right
+		xi + tw2,
+		yi + mapTileHeight,
+		tileW2,
+		result.tileMap->getTileH(), // top
+	};
+
+	unsigned int indices[] = {
+		0, 1, 3, // first triangle
+		3, 1, 2	 // second triangle
+	};
+
+	unsigned int VBO, VAO, EBO;
+	glGenVertexArrays(1, &VAO);
+	glGenBuffers(1, &VBO);
+	glGenBuffers(1, &EBO);
+
+	glBindVertexArray(VAO);
+
+	glBindBuffer(GL_ARRAY_BUFFER, VBO);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+
+	// position attribute
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+	// texture coord attribute
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)(2 * sizeof(float)));
+
+	result.vao = VAO;
+	return result;
+}
+
+GameObject *getCharObject()
+{
+	float tileHeight = (1.0f / 3.0f);
+	float tileWidth = (1.0f / 8.0f);
+
+	float objHeight = (16.0f * mapTileHeight) / 15.0f;
+	float objWidth = (11.0f * mapTileWidth) / 15.0f;
+
+	GLuint textureId;
+	loadTexture(textureId, "./resources/char.png", GL_NEAREST);
+
+	auto object = new GameObject(
+		Objects::CHARACTER,
+		objWidth,
+		objHeight,
+		tileWidth,
+		tileHeight,
+		textureId,
+		CHAR);
+
+	object->z = -0.2f;
+
+	return object;
+}
+
+GameObject *getFullscreenObject(const int id, const string filename)
+{
+	GLuint textureId;
+	loadTexture(textureId, filename, GL_NEAREST);
+
+	auto object = new GameObject(
+		id,
+		2.0f,
+		2.0f,
+		1.0f,
+		1.0f,
+		textureId,
+		OBJECTIVE);
+
+	object->z = -1.0f;
+
+	return object;
+}
+
+GameObject *getGameOverObject()
+{
+	return getFullscreenObject(Objects::GAMEOVER, "./resources/gameover.png");
+}
+
+void renderTileMap(GLuint shader, unsigned int tileVAO, TileMap *tileMap, TilemapView *tileView)
+{
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, tileMap->getTileSet());
+
+	glBindVertexArray(tileVAO);
+	float x, y;
+	int r = 0, c = 0;
+	for (int r = 0; r < tileMap->getHeight(); r++)
+	{
+		for (int c = 0; c < tileMap->getWidth(); c++)
+		{
+			int t_id = (int)tileMap->getTile(c, r).id;
+
+			if (t_id == 255)
+				continue;
+
+			int u = t_id % tileMap->getTileSetCols();
+			int v = t_id / tileMap->getTileSetCols();
+
+			tileView->computeDrawPosition(c, r, mapTileWidth, mapTileHeight, x, y);
+
+			glBindVertexArray(tileVAO);
+
+			glUniform1f(glGetUniformLocation(shader, "offsetx"), u * tileMap->getTileW());
+			glUniform1f(glGetUniformLocation(shader, "offsety"), v * tileMap->getTileH());
+			glUniform1f(glGetUniformLocation(shader, "tx"), x);
+			glUniform1f(glGetUniformLocation(shader, "ty"), y + 1.0);
+			glUniform1f(glGetUniformLocation(shader, "layer_z"), tileMap->getZ());
+			glUniform1f(glGetUniformLocation(shader, "weight"), 0);
+			glUniform1i(glGetUniformLocation(shader, "sprite"), 0);
+			glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+		}
+	}
+}
+
+void drawObject(GLuint shader, GameObject *object)
+{
+	float x, y;
+	glBindVertexArray(object->getVAO());
+	if (object->row < 0 && object->column < 0)
+	{
+		x = 0.0f;
+		y = 0.0f;
+	}
+	else
+	{
+		tview->computeDrawPosition(
+			object->column,
+			object->row,
+			mapTileWidth,
+			mapTileHeight,
+			x,
+			y);
+
+		CenterObjectInTile(object, x, y);
+	}
+
+	float offsetX = object->u * object->getTileWidth();
+	float offsetY = object->v * object->getTileHeight();
+
+	glBindTexture(GL_TEXTURE_2D, object->getTid());
+	glUniform1f(glGetUniformLocation(shader, "offsetx"), offsetX);
+	glUniform1f(glGetUniformLocation(shader, "offsety"), offsetY);
+	glUniform1f(glGetUniformLocation(shader, "tx"), x);
+	glUniform1f(glGetUniformLocation(shader, "ty"), y);
+	glUniform1f(glGetUniformLocation(shader, "layer_z"), object->z);
+	glUniform1f(glGetUniformLocation(shader, "weight"), 0.0);
+	glUniform1i(glGetUniformLocation(shader, "sprite"), 0);
+	glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+}
+
+void CenterObjectInTile(GameObject *object, float &x, float &y)
+{
+	if (object->getWidth() > mapTileWidth)
+	{
+		x -= (object->getWidth() / 2.0f) - tw2;
+	}
+	else
+	{
+		x += (tw2 / 4.0f);
+	}
+
+	if (object->getHeight() > mapTileHeight)
+	{
+		y -= (object->getHeight() / 4.0f) - th2;
+	}
+	else
+	{
+		y += (th2 / 4.0f);
+	}
+
+	y += 1.0f;
+}
+
+int main()
+{
+	restart_gl_log();
+	start_gl();
+	glEnable(GL_DEPTH_TEST);
+	glDepthFunc(GL_LESS);
+
+	GLuint shader_programme = createShaderProgramme();
+	float previous = glfwGetTime();
+
+	TileMapWithVAO tileMap = loadTileMap(
+		"./maps/tilemap.tmap",
+		"./resources/WorldTileset.png",
+		6, 12);
+
+	GameObject *charObject = getCharObject();
+	charObject->row = 7;
+	charObject->column = 0;
+	charObject->u = 4;
+	charObject->v = 0;
+
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	while (!glfwWindowShouldClose(g_window))
+	{
+		_update_fps_counter(g_window);
+		double current_seconds = glfwGetTime();
+
+		// wipe the drawing surface clear
+		glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+		glViewport(0, 0, g_gl_width, g_gl_height);
+
+		glUseProgram(shader_programme);
+
+		renderTileMap(shader_programme, tileMap.vao, tileMap.tileMap, tview);
+
+		drawObject(shader_programme, charObject);
+		for (GameObject *object : tileMap.tileMap->getObjects())
+		{
+			drawObject(shader_programme, object);
+		}
+
+		glfwPollEvents();
+		if (GLFW_PRESS == glfwGetKey(g_window, GLFW_KEY_ESCAPE))
+		{
+			glfwSetWindowShouldClose(g_window, 1);
+		}
+
+		if (gameOverObject)
+		{
+			drawObject(shader_programme, gameOverObject);
+			glfwSwapBuffers(g_window);
+			continue;
+		}
+
+		const bool up = glfwGetKey(g_window, GLFW_KEY_W) == GLFW_PRESS || glfwGetKey(g_window, GLFW_KEY_UP) == GLFW_PRESS;
+		const bool left = glfwGetKey(g_window, GLFW_KEY_A) == GLFW_PRESS || glfwGetKey(g_window, GLFW_KEY_LEFT) == GLFW_PRESS;
+		const bool down = glfwGetKey(g_window, GLFW_KEY_S) == GLFW_PRESS || glfwGetKey(g_window, GLFW_KEY_DOWN) == GLFW_PRESS;
+		const bool right = glfwGetKey(g_window, GLFW_KEY_D) == GLFW_PRESS || glfwGetKey(g_window, GLFW_KEY_RIGHT) == GLFW_PRESS;
+
+		if ((current_seconds - previous) > 0.3)
+		{
+			previous = current_seconds;
+
+			current_seconds = glfwGetTime();
+
+			int direction = getDirectionFromKeys(up, left, down, right);
+
+			if (direction > 0)
+			{
+				int nextColumn = charObject->column;
+				int nextRow = charObject->row;
+
+				tview->computeTileWalking(
+					nextColumn,
+					nextRow,
+					direction);
+
+				// Define a direção para a qual o personagem olha
+				if (direction == DIRECTION_NORTH)
+					charObject->u = 1;
+				else if (direction == DIRECTION_NORTHEAST)
+					charObject->u = 2;
+				else if (direction == DIRECTION_EAST)
+					charObject->u = 3;
+				else if (direction == DIRECTION_SOUTHEAST)
+					charObject->u = 4;
+				else if (direction == DIRECTION_SOUTH)
+					charObject->u = 5;
+				else if (direction == DIRECTION_SOUTHWEST)
+					charObject->u = 6;
+				else if (direction == DIRECTION_WEST)
+					charObject->u = 7;
+				else if (direction == DIRECTION_NORTHWEST)
+					charObject->u = 0;
+
+				auto nextTile = tileMap.tileMap->getTile(nextColumn, nextRow);
+
+				auto outsideMapLimits = nextColumn < 0 || nextRow < 0 || nextColumn >= tileMap.tileMap->getWidth() || nextRow >= tileMap.tileMap->getHeight();
+				if (outsideMapLimits || tileMap.tileMap->isCollidable(nextColumn, nextRow))
+				{
+					glfwSwapBuffers(g_window);
+					continue;
+				}
+
+				if (nextTile.gameOver)
+				{
+					gameOverObject = getGameOverObject();
+				}
+
+				if (tileMap.tileMap->isBreakableObjectAt(charObject->column, charObject->row))
+				{
+					auto currentTile = tileMap.tileMap->getTile(charObject->column, charObject->row);
+					tileMap.tileMap->setTile(
+						charObject->column,
+						charObject->row,
+						TILE_WATER, // Id do tile da água
+						false,		// Colisão
+						false,		// Quebrável
+						true		// Gameover
+					);
+				}
+
+				// Se não teve colisão, alterna entre os frames de caminhada (v = 0 e v = 2) para animar o personagem
+				if (charObject->v < 2)
+					charObject->v = 2;
+				else
+					charObject->v = 0;
+
+				charObject->column = nextColumn;
+				charObject->row = nextRow;
+			}
+			else
+			{
+				charObject->v = 1;
+			}
+		}
+
+		glfwSwapBuffers(g_window);
+	}
+
+	glfwTerminate();
+	delete tileMap.tileMap;
+	delete charObject;
+	return 0;
+}
