@@ -16,10 +16,8 @@
 #include <algorithm>
 #include "TileMap.h"
 #include "DiamondView.h"
-#include "MovingGameObject.h"
 #include "ltMath.h"
 #include <fstream>
-#include "DesafioFinal.h"
 
 using namespace std;
 
@@ -348,6 +346,29 @@ void renderTileMap(GLuint shader, unsigned int tileVAO, TileMap *tileMap, Tilema
 	}
 }
 
+void CenterObjectInTile(GameObject *object, float &x, float &y)
+{
+	if (object->getWidth() > mapTileWidth)
+	{
+		x -= (object->getWidth() / 2.0f) - tw2;
+	}
+	else
+	{
+		x += (tw2 / 4.0f);
+	}
+
+	if (object->getHeight() > mapTileHeight)
+	{
+		y -= (object->getHeight() / 4.0f) - th2;
+	}
+	else
+	{
+		y += (th2 / 4.0f);
+	}
+
+	y += 1.0f;
+}
+
 void drawObject(GLuint shader, GameObject *object)
 {
 	float x, y;
@@ -382,29 +403,6 @@ void drawObject(GLuint shader, GameObject *object)
 	glUniform1f(glGetUniformLocation(shader, "weight"), 0.0);
 	glUniform1i(glGetUniformLocation(shader, "sprite"), 0);
 	glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
-}
-
-void CenterObjectInTile(GameObject *object, float &x, float &y)
-{
-	if (object->getWidth() > mapTileWidth)
-	{
-		x -= (object->getWidth() / 2.0f) - tw2;
-	}
-	else
-	{
-		x += (tw2 / 4.0f);
-	}
-
-	if (object->getHeight() > mapTileHeight)
-	{
-		y -= (object->getHeight() / 4.0f) - th2;
-	}
-	else
-	{
-		y += (th2 / 4.0f);
-	}
-
-	y += 1.0f;
 }
 
 int main()
