@@ -1,3 +1,4 @@
+// Alunos: João Gabriel Fetzer Peter e Thais Martins Oliveira
 // #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 #include "gl_utils.h"
@@ -223,13 +224,10 @@ TileMapWithVAO loadTileMap(const string mapFile, const string tileSetFile, int t
 
 	float vertices[] = {
 		// positions                           // texture coords
-		xi, yi + th2, 0.0f, tileH2, // left
-		xi + tw2, yi, tileW2, 0.0f, // bottom
-		xi + mapTileWidth, yi + th2, result.tileMap->getTileW(), tileH2, // right
-		xi + tw2,
-		yi + mapTileHeight,
-		tileW2,
-		result.tileMap->getTileH(), // top
+		xi,                yi + th2,           0.0f,                       tileH2, // left
+		xi + tw2,          yi,                 tileW2,                     0.0f, // bottom
+		xi + mapTileWidth, yi + th2,           result.tileMap->getTileW(), tileH2, // right
+		xi + tw2,          yi + mapTileHeight, tileW2,                     result.tileMap->getTileH(), // top
 	};
 
 	unsigned int indices[] = {
